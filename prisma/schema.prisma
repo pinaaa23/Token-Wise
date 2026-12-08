@@ -1,0 +1,232 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ProviderType {
+  anthropic
+  anthropic_compatible
+}
+
+enum ProviderStatus {
+  untested
+  connected
+  error
+}
+
+enum MessageRole {
+  system
+  user
+  assistant
+}
+
+enum OptimizationMode {
+  deterministic
+  hybrid_llm
+}
+
+enum TokenCountSource {
+  exact_api
+  estimated_local
+}
+
+enum RequestSource {
+  workbench
+  gateway_api
+}
+
+enum RequestStatus {
+  api_success
+  cache_hit
+  rate_limited
+  quota_blocked
+  error
+}
+
+model ApiProvider {
+  id              String         @id @default(uuid()) @db.Uuid
+  name            String         @db.VarChar(120)
+  providerType    ProviderType   @default(anthropic) @map("provider_type")
+  baseUrl         String         @default("https://api.anthropic.com") @map("base_url")
+  encryptedApiKey String         @map("encrypted_api_key")
+  keyIv           String         @map("key_iv") @db.VarChar(64)
+  keyAuthTag      String         @map("key_auth_tag") @db.VarChar(64)
+  keyPreview      String         @map("key_preview") @db.VarChar(32)
+  defaultModel    String         @map("default_model") @db.VarChar(120)
+  apiVersion      String         @default("2023-06-01") @map("api_version") @db.VarChar(32)
+  rpmLimit              Int?           @map("rpm_limit")
+  tpmLimit              Int?           @map("tpm_limit")
+  windowRequestLimit    Int?           @map("window_request_limit")
+  windowDurationSeconds Int?           @map("window_duration_seconds")
+  status          ProviderStatus @default(untested)
+  lastTestedAt    DateTime?      @map("last_tested_at") @db.Timestamptz()
+  lastError       String?        @map("last_error")
+  isActive        Boolean        @default(true) @map("is_active")
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz()
+
+  models        ModelConfig[]
+  conversations Conversation[]
+  cacheEntries  RequestCache[]
+  requestLogs   RequestLog[]
+
+  @@map("api_providers")
+}
+
+model ModelConfig {
+  id                  String   @id @default(uuid()) @db.Uuid
+  providerId          String?  @map("provider_id") @db.Uuid
+  modelId             String   @map("model_id") @db.VarChar(120)
+  displayName         String   @map("display_name") @db.VarChar(160)
+  contextWindow       Int      @default(200000) @map("context_window")
+  maxOutputTokens     Int      @default(8192) @map("max_output_tokens")
+  inputCostPerMtok    Decimal  @map("input_cost_per_mtok") @db.Decimal(10, 4)
+  outputCostPerMtok   Decimal  @map("output_cost_per_mtok") @db.Decimal(10, 4)
+  supportsCountTokens Boolean  @default(true) @map("supports_count_tokens")
+  isEnabled           Boolean  @default(true) @map("is_enabled")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt           DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  provider ApiProvider? @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, modelId])
+  @@index([modelId])
+  @@map("model_configs")
+}
+
+model Conversation {
+  id                     String   @id @default(uuid()) @db.Uuid
+  title                  String   @db.VarChar(200)
+  providerId             String?  @map("provider_id") @db.Uuid
+  modelId                String   @map("model_id") @db.VarChar(120)
+  systemPrompt           String?  @map("system_prompt")
+  tokenBudget            Int      @default(16000) @map("token_budget")
+  autoSummarizeThreshold Int      @default(12000) @map("auto_summarize_threshold")
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  provider    ApiProvider?          @relation(fields: [providerId], references: [id], onDelete: SetNull)
+  messages    ConversationMessage[]
+  requestLogs RequestLog[]
+
+  @@index([updatedAt(sort: Desc)])
+  @@map("conversations")
+}
+
+model ConversationMessage {
+  id             String      @id @default(uuid()) @db.Uuid
+  conversationId String      @map("conversation_id") @db.Uuid
+  role           MessageRole
+  content        String
+  contentHash    String      @map("content_hash") @db.Char(64)
+  tokenCount     Int         @map("token_count")
+  isPinned       Boolean     @default(false) @map("is_pinned")
+  isSummarized   Boolean     @default(false) @map("is_summarized")
+  isPruned       Boolean     @default(false) @map("is_pruned")
+  summaryOfIds   Json?       @map("summary_of_ids")
+  sequenceOrder  Int         @map("sequence_order")
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz()
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, sequenceOrder])
+  @@index([conversationId, contentHash])
+  @@map("conversation_messages")
+}
+
+model PromptOptimization {
+  id               String           @id @default(uuid()) @db.Uuid
+  originalPrompt   String           @map("original_prompt")
+  optimizedPrompt  String           @map("optimized_prompt")
+  optimizationMode OptimizationMode @default(deterministic) @map("optimization_mode")
+  appliedRules     Json             @map("applied_rules")
+  originalTokens   Int              @map("original_tokens")
+  optimizedTokens  Int              @map("optimized_tokens")
+  tokensSaved      Int              @map("tokens_saved")
+  tokenCountSource TokenCountSource @default(estimated_local) @map("token_count_source")
+  userAccepted     Boolean          @default(false) @map("user_accepted")
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+
+  requestLogs RequestLog[]
+
+  @@index([createdAt(sort: Desc)])
+  @@map("prompt_optimizations")
+}
+
+model RequestCache {
+  id               String    @id @default(uuid()) @db.Uuid
+  cacheKey         String    @unique @map("cache_key") @db.Char(64)
+  providerId       String    @map("provider_id") @db.Uuid
+  modelId          String    @map("model_id") @db.VarChar(120)
+  requestPreview   Json      @map("request_preview")
+  responsePayload  Json      @map("response_payload")
+  inputTokens      Int       @map("input_tokens")
+  outputTokens     Int       @map("output_tokens")
+  estimatedCostUsd Decimal   @map("estimated_cost_usd") @db.Decimal(12, 6)
+  hitCount         Int       @default(0) @map("hit_count")
+  ttlSeconds       Int       @map("ttl_seconds")
+  expiresAt        DateTime  @map("expires_at") @db.Timestamptz()
+  lastHitAt        DateTime? @map("last_hit_at") @db.Timestamptz()
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+
+  provider    ApiProvider  @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  requestLogs RequestLog[]
+
+  @@index([expiresAt])
+  @@index([providerId, modelId])
+  @@map("request_cache")
+}
+
+model RequestLog {
+  id                   String        @id @default(uuid()) @db.Uuid
+  conversationId       String?       @map("conversation_id") @db.Uuid
+  providerId           String        @map("provider_id") @db.Uuid
+  optimizationId       String?       @map("optimization_id") @db.Uuid
+  cacheEntryId         String?       @map("cache_entry_id") @db.Uuid
+  modelId              String        @map("model_id") @db.VarChar(120)
+  requestSource        RequestSource @default(workbench) @map("request_source")
+  status               RequestStatus
+  cacheBypassReason    String?       @map("cache_bypass_reason") @db.VarChar(80)
+  rawPromptPreview     String        @map("raw_prompt_preview")
+  finalRequestPayload  Json          @map("final_request_payload")
+  responseText         String?       @map("response_text")
+  errorMessage         String?       @map("error_message")
+  baselineInputTokens  Int           @map("baseline_input_tokens")
+  actualInputTokens    Int           @map("actual_input_tokens")
+  actualOutputTokens   Int           @map("actual_output_tokens")
+  servedOutputTokens   Int           @map("served_output_tokens")
+  tokensSavedOptimizer Int           @default(0) @map("tokens_saved_optimizer")
+  tokensSavedContext   Int           @default(0) @map("tokens_saved_context")
+  tokensSavedCache     Int           @default(0) @map("tokens_saved_cache")
+  actualCostUsd        Decimal       @map("actual_cost_usd") @db.Decimal(12, 6)
+  avoidedCostUsd       Decimal       @default(0) @map("avoided_cost_usd") @db.Decimal(12, 6)
+  latencyMs            Int           @map("latency_ms")
+  rateLimitSnapshot    Json?         @map("rate_limit_snapshot")
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz()
+
+  provider     ApiProvider         @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  conversation Conversation?       @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  optimization PromptOptimization? @relation(fields: [optimizationId], references: [id], onDelete: SetNull)
+  cacheEntry   RequestCache?       @relation(fields: [cacheEntryId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([providerId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("request_logs")
+}
+
+model CacheSettings {
+  id                     String   @id @default(uuid()) @db.Uuid
+  cacheEnabled           Boolean  @default(true) @map("cache_enabled")
+  defaultTtlSeconds      Int      @default(3600) @map("default_ttl_seconds")
+  maxCacheTemperature    Decimal  @default(0.30) @map("max_cache_temperature") @db.Decimal(3, 2)
+  bypassRealtimeKeywords Boolean  @default(true) @map("bypass_realtime_keywords")
+  customBypassPatterns   Json     @default("[]") @map("custom_bypass_patterns")
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  @@map("cache_settings")
+}

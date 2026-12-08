@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tokenwise-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tokenwise
+      POSTGRES_PASSWORD: tokenwise_dev_password
+      POSTGRES_DB: tokenwise
+    ports:
+      - "5432:5432"
+    volumes:
+      - tokenwise_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tokenwise -d tokenwise"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  tokenwise_pgdata:
